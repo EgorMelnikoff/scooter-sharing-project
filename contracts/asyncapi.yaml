@@ -1,0 +1,89 @@
+asyncapi: 3.0.0
+info:
+  title: События аренды самокатов
+  version: 1.0.0
+  description: API издателя scooter-service. eventId сохраняется при повторной публикации.
+defaultContentType: application/json
+servers:
+  localRabbit:
+    host: localhost:5672
+    protocol: amqp
+channels:
+  rideStarted:
+    address: ride.started.v1
+    servers:
+      - $ref: '#/servers/localRabbit'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: scooters.domain.v1
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+    messages:
+      created:
+        $ref: '#/components/messages/RideStarted'
+operations:
+  publishRideStarted:
+    action: send
+    channel:
+      $ref: '#/channels/rideStarted'
+    messages:
+      - $ref: '#/channels/rideStarted/messages/created'
+components:
+  messages:
+    RideStarted:
+      name: ride.started.v1
+      contentType: application/json
+      correlationId:
+        location: $message.payload#/requestId
+      payload:
+        $ref: '#/components/schemas/RideStartedEnvelope'
+  schemas:
+    RideStartedEnvelope:
+      type: object
+      additionalProperties: true
+      required: [eventId, eventType, eventVersion, occurredAt, subject, requestId, data]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+          const: ride.started.v1
+        eventVersion:
+          type: string
+          const: '1.0'
+        occurredAt:
+          type: string
+          format: date-time
+        subject:
+          type: string
+          maxLength: 240
+          pattern: '^ride/[0-9a-f-]{36}$'
+        requestId:
+          type: string
+          format: uuid
+        traceparent:
+          type: [string, 'null']
+          description: Исходный контекст HTTP-операции. Публикация имеет собственную трассу.
+        data:
+          type: object
+          additionalProperties: true
+          required: [rideId, scooterId, customerId, startedAt]
+          properties:
+            rideId:
+              type: string
+              format: uuid
+            scooterId:
+              type: string
+              format: uuid
+            customerId:
+              type: string
+              minLength: 1
+            startedAt:
+              type: string
+              format: date-time
