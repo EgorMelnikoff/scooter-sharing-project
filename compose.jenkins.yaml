@@ -1,0 +1,34 @@
+name: enterprise-scooters-jenkins
+
+services:
+  jenkins:
+    build:
+      context: ./jenkins
+    image: enterprise-scooters-jenkins:lts
+    container_name: enterprise-scooters-jenkins
+    user: root
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8090:8080"
+    environment:
+      JAVA_OPTS: "-Djenkins.install.runSetupWizard=false -Xmx1024m"
+      CASC_JENKINS_CONFIG: /usr/share/jenkins/ref/casc.yaml
+      JENKINS_ADMIN_USER: ${JENKINS_ADMIN_USER:-admin}
+      JENKINS_ADMIN_PASSWORD: ${JENKINS_ADMIN_PASSWORD:-admin-dev-only}
+      LOCAL_SOURCE_DIR: /source/project
+    volumes:
+      - type: volume
+        source: jenkins-home
+        target: /var/jenkins_home
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+      - type: bind
+        source: ${PROJECT_ROOT:-.}
+        target: /source/project
+        read_only: true
+    restart: unless-stopped
+
+volumes:
+  jenkins-home:

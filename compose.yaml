@@ -1,5 +1,19 @@
 name: enterprise-scooters-lab10
 
+x-app-defaults: &app-defaults
+  build:
+    context: .
+    dockerfile: Dockerfile
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  volumes:
+    - runtime-logs:/var/log/course
+  healthcheck:
+    interval: 5s
+    timeout: 3s
+    retries: 30
+    start_period: 20s
+
 services:
   rabbitmq:
     image: rabbitmq:4.3.6-management-alpine
@@ -34,13 +48,17 @@ services:
       retries: 20
 
   toxiproxy:
-    image: ghcr.io/shopify/toxiproxy:2.13.0
+    build:
+      context: ./infra/toxiproxy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     command: ["-host=0.0.0.0", "-config=/etc/toxiproxy/proxies.json"]
     ports:
       - "127.0.0.1:8474:8474"
       - "127.0.0.1:8666:8666"
-    volumes:
-      - ./infra/toxiproxy/proxies.json:/etc/toxiproxy/proxies.json:ro
+    depends_on:
+      recommendation-service:
+        condition: service_started
 
   postgres:
     image: postgres:17.6-alpine
@@ -59,17 +77,16 @@ services:
       retries: 20
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.3.2
+    build:
+      context: ./infra/keycloak
     command: ["start-dev", "--import-realm", "--health-enabled=true"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin-dev-only
       KC_HOSTNAME: http://localhost:8085
+      KC_HOSTNAME_STRICT: "false"
     ports:
       - "127.0.0.1:8085:8080"
-    volumes:
-      - ./infra/keycloak/course-realm.json:/opt/keycloak/data/import/course-realm.json:ro
-      - keycloak-data:/opt/keycloak/data
 
   redis:
     image: redis:8.2-alpine
@@ -84,34 +101,32 @@ services:
       retries: 20
 
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.132.0
+    build:
+      context: ./infra/otel
     command: ["--config=/etc/otelcol/config.yaml"]
-    volumes:
-      - ./infra/otel/otel-collector.yaml:/etc/otelcol/config.yaml:ro
     ports:
       - "127.0.0.1:4318:4318"
     depends_on:
       - tempo
 
   tempo:
-    image: grafana/tempo:2.8.2
+    build:
+      context: ./infra/tempo
     command: ["-config.file=/etc/tempo.yaml"]
     volumes:
-      - ./infra/tempo/tempo.yaml:/etc/tempo.yaml:ro
       - tempo-data:/var/tempo
     ports:
       - "127.0.0.1:3200:3200"
 
   grafana:
-    image: grafana/grafana:12.1.0
+    build:
+      context: ./infra/grafana
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: admin-dev-only
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
-      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafana-data:/var/lib/grafana
     depends_on:
       - tempo
@@ -119,50 +134,161 @@ services:
       - loki
 
   prometheus:
-    image: prom/prometheus:v3.5.0
+    build:
+      context: ./infra/prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --enable-feature=exemplar-storage
     ports:
       - "127.0.0.1:9090:9090"
     volumes:
-      - ./infra/prometheus:/etc/prometheus:ro
       - prometheus-data:/prometheus
     depends_on:
       - alertmanager
 
   alertmanager:
-    image: prom/alertmanager:v0.28.1
+    build:
+      context: ./infra/alertmanager
     command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager"]
     ports:
       - "127.0.0.1:9093:9093"
     volumes:
-      - ./infra/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
       - alertmanager-data:/alertmanager
 
   loki:
-    image: grafana/loki:3.5.3
+    build:
+      context: ./infra/loki
     command: ["-config.file=/etc/loki/config.yaml"]
     ports:
       - "127.0.0.1:3100:3100"
     volumes:
-      - ./infra/loki/loki.yaml:/etc/loki/config.yaml:ro
       - loki-data:/loki
 
   alloy:
-    image: grafana/alloy:v1.10.2
+    build:
+      context: ./infra/alloy
     command: ["run", "--storage.path=/var/lib/alloy", "/etc/alloy/config.alloy"]
     volumes:
-      - ./infra/alloy/config.alloy:/etc/alloy/config.alloy:ro
-      - ./runtime-logs:/var/log/course:ro
+      - runtime-logs:/var/log/course:ro
       - alloy-data:/var/lib/alloy
     depends_on:
       - loki
 
+  audit-service:
+    <<: *app-defaults
+    build:
+      context: .
+      args:
+        SERVICE_NAME: audit-service
+    environment:
+      AUDIT_DB_URL: jdbc:postgresql://audit-postgres:5432/audit
+      RABBITMQ_HOST: rabbitmq
+      MANAGEMENT_ADDRESS: 0.0.0.0
+      OTEL_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
+      LOG_DIR: /var/log/course
+    ports:
+      - "127.0.0.1:8081:8081"
+      - "127.0.0.1:9081:9081"
+    depends_on:
+      audit-postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      otel-collector:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:9081/actuator/health/liveness"]
+
+  recommendation-service:
+    <<: *app-defaults
+    build:
+      context: .
+      args:
+        SERVICE_NAME: recommendation-service
+    environment:
+      OIDC_ISSUER: http://localhost:8085/realms/course
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://host.docker.internal:8085/realms/course/protocol/openid-connect/certs
+      MANAGEMENT_ADDRESS: 0.0.0.0
+      OTEL_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
+      LOG_DIR: /var/log/course
+    ports:
+      - "127.0.0.1:8083:8083"
+      - "127.0.0.1:9083:9083"
+    depends_on:
+      keycloak:
+        condition: service_started
+      otel-collector:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:9083/actuator/health/liveness"]
+
+  scooter-service:
+    <<: *app-defaults
+    build:
+      context: .
+      args:
+        SERVICE_NAME: scooter-service
+    environment:
+      SCOOTER_DB_URL: jdbc:postgresql://postgres:5432/scooter
+      RABBITMQ_HOST: rabbitmq
+      OIDC_ISSUER: http://localhost:8085/realms/course
+      OIDC_TOKEN_URI: http://host.docker.internal:8085/realms/course/protocol/openid-connect/token
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://host.docker.internal:8085/realms/course/protocol/openid-connect/certs
+      RECOMMENDATION_URL: http://toxiproxy:8666
+      MANAGEMENT_ADDRESS: 0.0.0.0
+      OTEL_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
+      LOG_DIR: /var/log/course
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9080:9080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      audit-service:
+        condition: service_started
+      recommendation-service:
+        condition: service_healthy
+      keycloak:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:9080/actuator/health/liveness"]
+
+  gateway-service:
+    <<: *app-defaults
+    build:
+      context: .
+      args:
+        SERVICE_NAME: gateway-service
+    environment:
+      REDIS_HOST: redis
+      SCOOTER_URL: http://scooter-service:8080
+      OIDC_ISSUER: http://localhost:8085/realms/course
+      OIDC_AUTHORIZATION_URI: http://localhost:8085/realms/course/protocol/openid-connect/auth
+      OIDC_TOKEN_URI: http://host.docker.internal:8085/realms/course/protocol/openid-connect/token
+      OIDC_USER_INFO_URI: http://host.docker.internal:8085/realms/course/protocol/openid-connect/userinfo
+      OIDC_JWK_SET_URI: http://host.docker.internal:8085/realms/course/protocol/openid-connect/certs
+      OIDC_END_SESSION_URI: http://localhost:8085/realms/course/protocol/openid-connect/logout
+      MANAGEMENT_ADDRESS: 0.0.0.0
+      OTEL_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
+      LOG_DIR: /var/log/course
+    ports:
+      - "127.0.0.1:8088:8088"
+      - "127.0.0.1:9088:9088"
+    depends_on:
+      redis:
+        condition: service_healthy
+      scooter-service:
+        condition: service_healthy
+      keycloak:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:9088/actuator/health/liveness"]
+
 volumes:
   rabbitmq-data:
   audit-postgres-data:
-  keycloak-data:
   postgres-data:
   redis-data:
   tempo-data:
@@ -171,3 +297,4 @@ volumes:
   alertmanager-data:
   loki-data:
   alloy-data:
+  runtime-logs:

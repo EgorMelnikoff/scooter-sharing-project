@@ -28,13 +28,19 @@ spring:
       client:
         provider:
           keycloak:
-            issuer-uri: ${OIDC_ISSUER:http://localhost:8085/realms/course}
+            authorization-uri: ${OIDC_AUTHORIZATION_URI:${OIDC_ISSUER:http://localhost:8085/realms/course}/protocol/openid-connect/auth}
+            token-uri: ${OIDC_TOKEN_URI:${OIDC_ISSUER:http://localhost:8085/realms/course}/protocol/openid-connect/token}
+            user-info-uri: ${OIDC_USER_INFO_URI:${OIDC_ISSUER:http://localhost:8085/realms/course}/protocol/openid-connect/userinfo}
+            user-name-attribute: sub
+            jwk-set-uri: ${OIDC_JWK_SET_URI:${OIDC_ISSUER:http://localhost:8085/realms/course}/protocol/openid-connect/certs}
+            end-session-uri: ${OIDC_END_SESSION_URI:${OIDC_ISSUER:http://localhost:8085/realms/course}/protocol/openid-connect/logout}
         registration:
           keycloak:
             provider: keycloak
             client-id: course-bff
             client-secret: course-bff-secret
             authorization-grant-type: authorization_code
+            redirect-uri: "{baseUrl}/login/oauth2/code/{registrationId}"
             scope: openid,profile,email
   cloud:
     gateway:

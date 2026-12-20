@@ -1,0 +1,12 @@
+.git/
+.idea/
+**/target/
+runtime-logs/
+infra/
+scripts/
+jenkins/
+.env
+.DS_Store
+*.tar.gz
+cookies.txt
+login.html
